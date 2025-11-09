@@ -1,0 +1,569 @@
+-- // Load UI Library \\ --
+local library = loadstring(game:HttpGet('https://raw.githubusercontent.com/cueshut/saves/main/criminality%20paste%20ui%20library'))()
+
+-- // Window \\ --
+local window = library.new('unchanted.lol', 'leadmarker')
+
+-- // Tab \\ --
+local tab = window.new_tab('rbxassetid://4483345998')
+
+-- // Section \\ --
+local section = tab.new_section('Aim Settings')
+
+-- // Sector \\ --
+local sector = section.new_sector('Aimbot', 'Left')
+
+-- // Variables
+local AimlockEnabled = false
+local autoLockEnabled = false
+local AimSmoothness = 30
+local TargetPartName = "Head"
+local FOVRadius = 150
+local VisibleCheckEnabled = false
+local TargetInspectionEnabled = false
+local LockDistance = 1000
+local StickyAimEnabled = false -- new sticky aim variable
+
+-- Notification toggle variable
+local ShowLockNotification = false
+
+-- Target line toggle
+local drawTargetLine = false
+
+-- Rapid Fire variables (ADDED)
+local RapidFireEnabled = false
+local RapidFireCharConn = nil
+local RapidFireRespawnConn = nil
+local Delay = 0 -- the value to set numeric upvalues to
+
+-----------------------------------------------------------
+-- // UI ELEMENTS // --
+-----------------------------------------------------------
+local aimlockToggle = sector.element('Toggle', 'Aimlock', false, function(v)
+    AimlockEnabled = v.Toggle
+    print("Aimlock enabled:", AimlockEnabled)
+end)
+
+local autoLockToggle = sector.element('Toggle', 'Auto Lock', false, function(v)
+    autoLockEnabled = v.Toggle
+    print("Auto Lock enabled:", autoLockEnabled)
+end)
+
+local smoothnessSlider = sector.element('Slider', 'Smoothness', {
+    default = { min = 1, max = 100, default = 30 }
+}, function(v)
+    AimSmoothness = v.Slider
+    print("Smoothness set to:", AimSmoothness)
+end)
+
+local targetCombo = sector.element('Combo', 'Target', {
+    options = { 'Head', 'Torso', 'Upper Torso', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg' }
+}, function(v)
+    local selection
+    if type(v) == "table" and v.Combo then
+        selection = v.Combo[1]
+    elseif type(v) == "string" then
+        selection = v
+    end
+
+    local mapping = {
+        Head = "Head",
+        Torso = "HumanoidRootPart",
+        ["Upper Torso"] = "UpperTorso",
+        ["Left Arm"] = "LeftUpperArm",
+        ["Right Arm"] = "RightUpperArm",
+        ["Left Leg"] = "LeftUpperLeg",
+        ["Right Leg"] = "RightUpperLeg"
+    }
+    TargetPartName = mapping[selection] or "Head"
+    print("Target part set to:", TargetPartName)
+end)
+
+-- FOV toggle and slider
+local drawFovEnabled = false
+local fovToggle = sector.element('Toggle', 'Draw FOV', false, function(v)
+    drawFovEnabled = v.Toggle
+    print("Draw FOV enabled:", drawFovEnabled)
+end)
+
+local fovSlider = sector.element('Slider', 'FOV Size', {
+    default = { min = 50, max = 500, default = FOVRadius }
+}, function(v)
+    FOVRadius = v.Slider
+    if circle then circle.Radius = FOVRadius end
+    print("FOV Radius set to:", FOVRadius)
+end)
+
+-- Distance slider (new)
+local distanceSlider = sector.element('Slider', 'Lock Distance', {
+    default = { min = 50, max = 5000, default = LockDistance }
+}, function(v)
+    LockDistance = v.Slider
+    print("Lock Distance set to:", LockDistance)
+end)
+
+local visibleToggle = sector.element('Toggle', 'Visible Check', false, function(v)
+    VisibleCheckEnabled = v.Toggle
+    print("Visible Check enabled:", VisibleCheckEnabled)
+end)
+
+local inspectionToggle = sector.element('Toggle', 'Target Inspection', false, function(v)
+    TargetInspectionEnabled = v.Toggle
+    print("Target Inspection enabled:", TargetInspectionEnabled)
+end)
+
+-- Notification toggle in GUI
+local notifToggle = sector.element('Toggle', 'Lock Notification (In-Game)', false, function(v)
+    ShowLockNotification = v.Toggle
+    print("Lock Notification enabled:", ShowLockNotification)
+end)
+
+-- Target line toggle in GUI
+local lineToggle = sector.element('Toggle', 'Target Line', false, function(v)
+    drawTargetLine = v.Toggle
+    print("Target Line enabled:", drawTargetLine)
+end)
+
+-----------------------------------------------------------
+-- // Sticky Aim Sector (Right) // --
+-----------------------------------------------------------
+local stickySector = section.new_sector('Sticky Aim', 'Right')
+
+-- Sticky Aim toggle (does nothing yet)
+local stickyToggle = stickySector.element('Toggle', 'Sticky Aim', false, function(v)
+    StickyAimEnabled = v.Toggle
+    print("Sticky Aim enabled:", StickyAimEnabled)
+    -- TODO: add sticky aim logic here later
+end)
+
+-- Rapid Fire (OLD STYLE)
+local Delay = 0
+local RapidFireEnabled = false
+
+local rapidFireToggle = stickySector.element('Toggle', 'Rapid Fire', false, function(v)
+    RapidFireEnabled = v.Toggle
+    print("Rapid Fire enabled:", RapidFireEnabled)
+
+    if RapidFireEnabled then
+        game.Players.LocalPlayer.Character.ChildAdded:Connect(function(Tool)
+            if Tool and Tool:IsA("Tool") then
+                for _, conn in pairs(getconnections(Tool.Activated)) do
+                    local info = debug.getinfo(conn.Function)
+                    for i = 1, info.nups do
+                        local c, n = debug.getupvalue(conn.Function, i)
+                        if type(c) == "number" then
+                            debug.setupvalue(conn.Function, i, Delay)
+                        end
+                    end
+                end
+            end
+        end)
+    end
+end)
+
+
+-----------------------------------------------------------
+-- // AIMBOT SYSTEM // --
+-----------------------------------------------------------
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+local HoldKey = Enum.KeyCode.LeftShift
+local HealthCheck = true
+
+local lockHeld = false
+local lockedTarget = nil
+
+-- track last notified user id to prevent spamming
+local lastNotifiedUserId = nil
+
+-- Input for hold key
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == HoldKey then lockHeld = true end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if input.KeyCode == HoldKey then lockHeld = false end
+end)
+
+-- Resolve part mapping
+local function ResolvePart(character, friendlyName)
+    if not character then return nil end
+    local map = {
+        Head = {"Head"},
+        HumanoidRootPart = {"HumanoidRootPart","Torso","LowerTorso"},
+        UpperTorso = {"UpperTorso"},
+        ["Left Arm"] = {"LeftUpperArm","LeftLowerArm","LeftHand"},
+        ["Right Arm"] = {"RightUpperArm","RightLowerArm","RightHand"},
+        ["Left Leg"] = {"LeftUpperLeg","LeftLowerLeg","LeftFoot"},
+        ["Right Leg"] = {"RightUpperLeg","RightLowerLeg","RightFoot"}
+    }
+    for _, name in ipairs(map[friendlyName] or {friendlyName}) do
+        local p = character:FindFirstChild(name)
+        if p and p:IsA("BasePart") then return p end
+    end
+    return nil
+end
+
+-- Visibility check
+local function isPositionVisible(position, targetCharacter)
+    if not position then return false end
+    local origin = Camera.CFrame.Position
+    local direction = position - origin
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Blacklist
+    params.FilterDescendantsInstances = { LocalPlayer.Character }
+    params.IgnoreWater = true
+    local result = workspace:Raycast(origin, direction, params)
+    if not result then return true end
+    local hitInst = result.Instance
+    return targetCharacter and hitInst:IsDescendantOf(targetCharacter)
+end
+
+-- Get closest player to screen center (original)
+local function getClosestPlayerToCenter()
+    local centerX, centerY = Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2
+    local best, bestDist = nil, math.huge
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= LocalPlayer and pl.Character then
+            local humanoid = pl.Character:FindFirstChild("Humanoid")
+            if not HealthCheck or (humanoid and humanoid.Health > 0) then
+                local part = ResolvePart(pl.Character, TargetPartName)
+                if part then
+                    local aimPos = part.Position
+                    if TargetPartName == "UpperTorso" then aimPos = aimPos + Vector3.new(0,0.5,0) end
+                    if VisibleCheckEnabled and not isPositionVisible(aimPos, pl.Character) then continue end
+                    local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
+                    if onScreen then
+                        local dx = screenPos.X - centerX
+                        local dy = screenPos.Y - centerY
+                        local screenDist = math.sqrt(dx*dx + dy*dy)
+                        local worldDist = (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and
+                            (LocalPlayer.Character.HumanoidRootPart.Position - aimPos).Magnitude) or math.huge
+                        if screenDist <= FOVRadius and worldDist <= LockDistance then
+                            if screenDist < bestDist then
+                                bestDist = screenDist
+                                best = pl
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- NEW: get list of valid players inside the FOV and distance constraints
+local function getPlayersInFov()
+    local candidates = {}
+    local centerX, centerY = Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= LocalPlayer and pl.Character then
+            local humanoid = pl.Character:FindFirstChild("Humanoid")
+            if not HealthCheck or (humanoid and humanoid.Health > 0) then
+                local part = ResolvePart(pl.Character, TargetPartName)
+                if part then
+                    local aimPos = part.Position
+                    if TargetPartName == "UpperTorso" then aimPos = aimPos + Vector3.new(0,0.5,0) end
+                    if VisibleCheckEnabled and not isPositionVisible(aimPos, pl.Character) then
+                        -- skip invisible targets if visibility check enabled
+                    else
+                        local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
+                        if onScreen then
+                            local dx = screenPos.X - centerX
+                            local dy = screenPos.Y - centerY
+                            local screenDist = math.sqrt(dx*dx + dy*dy)
+                            local worldDist = (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and
+                                (LocalPlayer.Character.HumanoidRootPart.Position - aimPos).Magnitude) or math.huge
+                            if screenDist <= FOVRadius and worldDist <= LockDistance then
+                                table.insert(candidates, {player = pl, screenPos = screenPos, screenDist = screenDist})
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    -- sort by screenDist ascending (closest to center)
+    table.sort(candidates, function(a,b) return a.screenDist < b.screenDist end)
+    return candidates
+end
+
+-- NEW: pick player under the user's mouse within candidates (closest to mouse)
+local function getPlayerUnderMouse(candidates)
+    if not candidates or #candidates == 0 then return nil end
+    local mousePos = UserInputService:GetMouseLocation()
+    local best, bestDist = nil, math.huge
+    for _, entry in ipairs(candidates) do
+        local sp = entry.screenPos
+        local dx = sp.X - mousePos.X
+        local dy = sp.Y - mousePos.Y
+        local dist = math.sqrt(dx*dx + dy*dy)
+        if dist < bestDist then
+            bestDist = dist
+            best = entry.player
+        end
+    end
+    return best
+end
+
+-- FOV circle (aimlock)
+local circle, drawingAvailable = nil, false
+pcall(function()
+    if Drawing and typeof(Drawing.new) == "function" then
+        circle = Drawing.new("Circle")
+        drawingAvailable = true
+        circle.Thickness = 1
+        circle.Transparency = 0.5
+        circle.Color = Color3.new(1,1,1)
+        circle.NumSides = 64
+        circle.Filled = false
+        circle.Visible = false
+        circle.Radius = FOVRadius
+        circle.Position = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+    end
+end)
+
+-- Target inspection dots
+local targetDots = {} -- [player] = { dot = DrawingCircle }
+
+-- Target line drawing object
+local targetLine = nil
+pcall(function()
+    if Drawing and typeof(Drawing.new) == "function" then
+        targetLine = Drawing.new("Line")
+        targetLine.Visible = false
+        targetLine.Thickness = 1
+        targetLine.Transparency = 1
+        targetLine.Color = Color3.new(1,1,1)
+    end
+end)
+
+-- Helper: send a single in-game notification
+local function sendLockNotificationFor(player)
+    if not player then return end
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "Aimbot Lock",
+            Text = "You are locked onto " .. player.Name,
+            Duration = 2,
+            Icon = ""
+        })
+    end)
+end
+
+-- --------------------------
+-- Main RenderStepped: update visuals + aim
+-- --------------------------
+RunService.RenderStepped:Connect(function()
+    -- FOV drawing (aimlock)
+    if drawingAvailable and circle then
+        circle.Visible = drawFovEnabled
+        if drawFovEnabled then
+            circle.Position = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+            circle.Radius = FOVRadius
+        end
+    end
+
+    -- Target inspection dots
+    if TargetInspectionEnabled and Drawing and typeof(Drawing.new) == "function" then
+        for _, pl in pairs(Players:GetPlayers()) do
+            if pl ~= LocalPlayer and pl.Character then
+                local currentPart = ResolvePart(pl.Character, TargetPartName) or pl.Character:FindFirstChild("Head")
+                if currentPart and currentPart:IsA("BasePart") then
+                    if not targetDots[pl] then
+                        local dot = Drawing.new("Circle")
+                        dot.Radius = 3
+                        dot.Filled = true
+                        dot.Thickness = 1
+                        dot.Color = Color3.new(1,1,1)
+                        dot.Visible = false
+                        targetDots[pl] = { dot = dot }
+                    end
+                    local info = targetDots[pl]
+                    local success, pos = pcall(function()
+                        return Camera:WorldToViewportPoint(currentPart.Position + Vector3.new(0, 0.5, 0))
+                    end)
+                    if success and pos then
+                        local screenX, screenY, onScreen = pos.X, pos.Y, pos.Z > 0
+                        if info.dot then
+                            info.dot.Position = Vector2.new(screenX, screenY)
+                            info.dot.Color = (pl == lockedTarget) and Color3.new(1,0,0) or Color3.new(1,1,1)
+                            info.dot.Visible = onScreen
+                        end
+                    else
+                        if info.dot then info.dot.Visible = false end
+                    end
+                else
+                    if targetDots[pl] and targetDots[pl].dot and targetDots[pl].dot.Remove then
+                        pcall(function() targetDots[pl].dot:Remove() end)
+                    end
+                    targetDots[pl] = nil
+                end
+            else
+                if targetDots[pl] and targetDots[pl].dot and targetDots[pl].dot.Remove then
+                    pcall(function() targetDots[pl].dot:Remove() end)
+                end
+                targetDots[pl] = nil
+            end
+        end
+    else
+        for pl, info in pairs(targetDots) do
+            if info.dot and info.dot.Remove then
+                pcall(function() info.dot:Remove() end)
+            end
+            targetDots[pl] = nil
+        end
+    end
+
+    -- Target line
+    if drawTargetLine and Drawing and typeof(Drawing.new) == "function" and targetLine then
+        local lineTarget = lockedTarget
+        if not (lineTarget and lineTarget.Character) then
+            lineTarget = getClosestPlayerToCenter()
+        end
+
+        if lineTarget and lineTarget.Character then
+            local linePart = ResolvePart(lineTarget.Character, TargetPartName) or lineTarget.Character:FindFirstChild("Head")
+            if linePart and linePart:IsA("BasePart") then
+                local success, pos = pcall(function()
+                    return Camera:WorldToViewportPoint(linePart.Position + Vector3.new(0, 0.5, 0))
+                end)
+                if success and pos and pos.Z > 0 then
+                    local mousePos = UserInputService:GetMouseLocation()
+                    targetLine.From = Vector2.new(mousePos.X, mousePos.Y)
+                    targetLine.To = Vector2.new(pos.X, pos.Y)
+                    targetLine.Color = Color3.new(1,1,1)
+                    targetLine.Thickness = 1
+                    targetLine.Visible = true
+                else
+                    targetLine.Visible = false
+                end
+            else
+                targetLine.Visible = false
+            end
+        else
+            targetLine.Visible = false
+        end
+    else
+        if targetLine then targetLine.Visible = false end
+    end
+
+    -- AIMLOCK logic
+    if not AimlockEnabled then
+        lockedTarget = nil
+        lastNotifiedUserId = nil
+        return
+    end
+
+    local shouldLock = autoLockEnabled or lockHeld
+    if not shouldLock then
+        lockedTarget = nil
+        lastNotifiedUserId = nil
+        return
+    end
+
+    -- Choose lockedTarget using sticky-aim-aware logic
+    if not lockedTarget or not lockedTarget.Character then
+        local candidates = getPlayersInFov() -- list of {player, screenPos, screenDist}
+        if StickyAimEnabled and #candidates >= 2 then
+            -- pick the one under the user's mouse cursor
+            lockedTarget = getPlayerUnderMouse(candidates)
+        else
+            -- default: pick the closest to center from candidates (they are sorted)
+            if #candidates > 0 then
+                lockedTarget = candidates[1].player
+            else
+                -- fallback to older function (works if candidates empty)
+                lockedTarget = getClosestPlayerToCenter()
+            end
+        end
+    end
+
+    if not lockedTarget or not lockedTarget.Character then
+        lastNotifiedUserId = nil
+        return
+    end
+
+    local part = ResolvePart(lockedTarget.Character, TargetPartName)
+    if not part then
+        lastNotifiedUserId = nil
+        return
+    end
+    local aimPos = part.Position
+    if TargetPartName == "UpperTorso" then aimPos = aimPos + Vector3.new(0,0.5,0) end
+
+    if VisibleCheckEnabled and not isPositionVisible(aimPos, lockedTarget.Character) then
+        lockedTarget = nil
+        lastNotifiedUserId = nil
+        return
+    end
+
+    if HealthCheck then
+        local h = lockedTarget.Character:FindFirstChild("Humanoid")
+        if not h or h.Health <= 0 then
+            lockedTarget = nil
+            lastNotifiedUserId = nil
+            return
+        end
+    end
+
+    if ShowLockNotification and lockedTarget and lockedTarget.UserId then
+        if lastNotifiedUserId ~= lockedTarget.UserId then
+            sendLockNotificationFor(lockedTarget)
+            lastNotifiedUserId = lockedTarget.UserId
+        end
+    end
+
+    local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
+    local smoothness = math.clamp(1 + (100 - AimSmoothness) / 10, 1, 11)
+    if smoothness <= 1 then
+        Camera.CFrame = targetCFrame
+    else
+        Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, 1 / smoothness)
+    end
+end)
+
+-- Cleanup on player removal
+Players.PlayerRemoving:Connect(function(pl)
+    if targetDots[pl] and targetDots[pl].dot and targetDots[pl].dot.Remove then
+        pcall(function() targetDots[pl].dot:Remove() end)
+    end
+    targetDots[pl] = nil
+    if lastNotifiedUserId == (pl and pl.UserId) then
+        lastNotifiedUserId = nil
+    end
+    if lockedTarget == pl then
+        lockedTarget = nil
+    end
+end)
+
+-- Optional: clear drawings on script unload
+local function cleanupAll()
+    if circle and circle.Remove then pcall(function() circle:Remove() end) end
+    if targetLine and targetLine.Remove then pcall(function() targetLine:Remove() end) end
+    for _, info in pairs(targetDots) do
+        if info.dot and info.dot.Remove then pcall(function() info.dot:Remove() end) end
+    end
+    targetDots = {}
+
+    -- also clean up rapid fire listeners if any
+    if RapidFireCharConn then
+        pcall(function() RapidFireCharConn:Disconnect() end)
+        RapidFireCharConn = nil
+    end
+    if RapidFireRespawnConn then
+        pcall(function() RapidFireRespawnConn:Disconnect() end)
+        RapidFireRespawnConn = nil
+    end
+end
+
+if syn and syn.unload then
+    syn.unload(cleanupAll)
+end
+
+print("hi.")
